@@ -117,3 +117,16 @@ git commit -m "$MSG"
 git push origin "$BRANCH"
 
 log "Pushed to $BRANCH. GitHub Actions will deploy."
+
+# ===== 5) 部署到自有服务器（docs.qisisay.com 已迁出 GitHub Pages，2026-12-08）=====
+# 免密走 SSH key；rsync 增量传输，日常只传新文章资源（首次已全量同步 1.4G）。
+# 失败不回滚 push（GitHub Pages 仍是兜底源），次日运行会自动补齐增量。
+DOCS_SERVER="root@124.223.176.13"
+DOCS_REMOTE_DIR="/opt/django-vue3-admin/docker_env/nginx/docs-html/"
+if rsync -az --delete --timeout=600 \
+    -e "ssh -o BatchMode=yes -o ConnectTimeout=15" \
+    docs/.vitepress/dist/ "$DOCS_SERVER:$DOCS_REMOTE_DIR" >>"$LOG_FILE" 2>&1; then
+  log "Deployed dist to $DOCS_SERVER (docs.qisisay.com)."
+else
+  log "WARN: rsync deploy to $DOCS_SERVER failed; GitHub Pages fallback remains. Will retry on next run."
+fi
