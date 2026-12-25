@@ -114,7 +114,32 @@ fi
 
 MSG="auto: publish $(date '+%Y-%m-%d %H:%M:%S')"
 git commit -m "$MSG"
-git push origin "$BRANCH"
+
+# git push 偶发在服务端已收到 commit 后连接挂起，会阻断后续 rsync 部署；加超时保护
+git push origin "$BRANCH" &
+PUSH_PID=$!
+PUSH_OK=0
+for _ in $(seq 1 36); do
+  if ! kill -0 "$PUSH_PID" 2>/dev/null; then
+    wait "$PUSH_PID" && PUSH_OK=1 || PUSH_OK=0
+    break
+  fi
+  sleep 5
+done
+if [ "$PUSH_OK" -eq 0 ]; then
+  if kill -0 "$PUSH_PID" 2>/dev/null; then
+    kill "$PUSH_PID" 2>/dev/null || true
+    wait "$PUSH_PID" 2>/dev/null || true
+    log "WARN: git push hung >180s; checking remote HEAD before continuing"
+  fi
+  REMOTE_HEAD="$(git ls-remote origin "refs/heads/$BRANCH" 2>/dev/null | awk '{print $1}')"
+  LOCAL_HEAD="$(git rev-parse HEAD)"
+  if [ "$REMOTE_HEAD" != "$LOCAL_HEAD" ]; then
+    log "ERROR: remote HEAD ($REMOTE_HEAD) != local ($LOCAL_HEAD); abort before rsync"
+    exit 1
+  fi
+  log "Remote HEAD matches local ($LOCAL_HEAD); push effectively succeeded."
+fi
 
 log "Pushed to $BRANCH. GitHub Actions will deploy."
 
