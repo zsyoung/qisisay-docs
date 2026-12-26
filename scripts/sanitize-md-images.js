@@ -59,14 +59,28 @@ function processContent(content, filePath) {
 
 // 图片清理逻辑 (保持原有稳定性)
 function isHttpUrl(u) { return /^https?:\/\//i.test(String(u || "").trim()); }
-function isMacLocal(u) { return /^(?:file:\/\/\/)?\/Users\/.+/i.test(u); }
 function isPlaceholderOrAnchor(u) { return !u || u.trim() === "#" || u.trim().startsWith("#"); }
 
-function sanitizeImages(content) {
+// 本机路径图片（/Users /Volumes /home 等、file://、相对路径）：CI 上不存在，
+// 会让 Rollup resolve 失败导致 Build VitePress 整体失败（2026-12-25 事故）
+function isPublishableLocalRef(u) {
+  const s = String(u || "").trim();
+  return (
+    /^file:\/\//i.test(s) ||
+    /^\/(Users|Volumes|home|tmp|private|opt)\//i.test(s) ||
+    /^\.{1,2}\//.test(s) ||
+    /^~\//.test(s)
+  );
+}
+
+// 返回值：{ content, violations }；violations 记录无法发布的图片引用，由 main 统一报错退出
+function sanitizeImages(content, violations, filePath) {
   return content.replace(/!\[([^\]]*)\]\(\s*([^)]+?)\s*\)/g, (match, alt, rawUrl) => {
     const url = rawUrl.trim();
     if (isHttpUrl(url)) return match;
-    if (isPlaceholderOrAnchor(url) || isMacLocal(url)) return "";
+    if (isPlaceholderOrAnchor(url)) return "";
+    // 本机路径与相对路径图片：不再静默删除，收集后报错（防止丢图无感知 + CI 构建失败）
+    violations.push({ file: filePath, url: url, alt: alt });
     return match;
   });
 }
@@ -79,15 +93,29 @@ function main() {
   }
 
   let changedFiles = 0;
+  const violations = [];
   for (const file of files) {
     const before = fs.readFileSync(file, "utf8");
-    let after = sanitizeImages(before);
+    let after = sanitizeImages(before, violations, file);
     after = processContent(after, file);
     if (after !== before) {
       fs.writeFileSync(file, after, "utf8");
       changedFiles += 1;
     }
   }
-  console.log(`✅ 成功：已为 ${changedFiles} 篇文章注入 Date 并清洗标题。`);
+
+  // 防复发（2026-12-25 事故）：存在无法发布的图片引用时立即报错退出，
+  // 让当晚同步第一时间失败提醒补传 OSS，而不是等 CI 构建在远端失败
+  if (violations.length > 0) {
+    console.error(`❌ 发现 ${violations.length} 处无法发布的图片引用（非 http 链接，CI 构建必失败）：`);
+    for (const v of violations) {
+      console.error(`   ${path.relative(ROOT, v.file)}`);
+      console.error(`      ![${v.alt}](${v.url})`);
+    }
+    console.error(`   请先上传图片到 OSS 并把链接替换为 https:// 后重跑。`);
+    process.exit(1);
+  }
+
+  console.log(`✅ 成功：已为 ${changedFiles} 篇文章注入 Date 并清洗标题（图片链接全部可发布）。`);
 }
 main();
